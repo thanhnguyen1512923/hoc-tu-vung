@@ -94,7 +94,7 @@ input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc)}
   </div>
   <section class="panel" id="panel">
     <h2>Cài đặt</h2>
-    <label class="row">Tự đọc từ tiếng Anh khi chọn đúng <input type="checkbox" id="optAuto" checked></label>
+    <label class="row">Bật giọng đọc <input type="checkbox" id="optAuto" checked></label>
     <label class="row">Giọng đọc <select id="voice" style="max-width:60%"></select></label>
     <label class="row">Tốc độ đọc <select id="rate" style="max-width:60%"><option value="0.7">Chậm</option><option value="0.9" selected>Vừa</option><option value="1.05">Nhanh</option></select></label>
     <p class="small" id="info"></p><button class="btn" id="bReset" style="width:100%;margin-top:8px;background:var(--tile)">Học lại từ đầu (xoá tiến độ và từ sai)</button>
@@ -105,7 +105,7 @@ input[type=checkbox]{width:22px;height:22px;accent-color:var(--acc)}
       <li>Kéo xuống, chọn <b>Thêm vào MH chính</b>, rồi bấm <b>Thêm</b>.</li>
     </ol>
     <p class="small">Nếu không nghe thấy tiếng: gạt nút im lặng bên hông iPhone lên và tăng âm lượng. Giọng đọc dùng sẵn của iPhone nên không cần mạng để phát âm.</p>
-    <p class="small">Toàn bộ từ được trộn ngẫu nhiên. Chọn sai thì đáp án chuyển đỏ, bạn chọn lại tới khi đúng; đúng rồi app đọc từ tiếng Anh và tự sang câu mới sau 3 giây. Từ chọn đúng ngay lần đầu sẽ không lặp lại cho tới khi học hết bộ từ. Từ chọn sai được lưu lại và hỏi lại trước tiên mỗi khi mở lại app.</p>
+    <p class="small">Toàn bộ từ được trộn ngẫu nhiên. Chọn sai thì đáp án chuyển đỏ, bạn chọn lại tới khi đúng; app đọc từ tiếng Anh lặp lại cho tới khi bạn chọn đúng, sau đó đọc câu ví dụ rồi tự sang câu mới. Từ chọn đúng ngay lần đầu sẽ không lặp lại cho tới khi học hết bộ từ. Từ chọn sai được lưu lại và hỏi lại trước tiên mỗi khi mở lại app.</p>
     <p class="small">880 từ lấy từ tài liệu "THE SHERMANS ENGLISH" của bạn. Tiến độ lưu trong trình duyệt của máy này.</p>
   </section>
 </div>
@@ -134,8 +134,18 @@ function loadVoices(){if(!synth)return;voices=synth.getVoices().filter(v=>/^en[-
   $('voice').innerHTML=voices.length?voices.map((v,i)=>`<option value="${i}">${esc(v.name)} (${esc(v.lang)})</option>`).join(''):'<option>Mặc định</option>';
   const k=voices.findIndex(v=>v.name===st.voice);if(k>=0)$('voice').value=k}
 loadVoices();if(synth&&'onvoiceschanged' in synth)synth.onvoiceschanged=loadVoices;
-function speak(text){if(!synth)return;try{synth.cancel();const u=new SpeechSynthesisUtterance(text);u.lang='en-US';u.rate=parseFloat(st.rate)||.9;
-  const v=voices[$('voice').value];if(v){u.voice=v;u.lang=v.lang}synth.speak(u)}catch(e){}}
+let sayId=0;
+function speak(text,done){const id=++sayId;let fired=false;const fin=()=>{if(fired||id!==sayId)return;fired=true;done&&done()};
+  if(!synth){setTimeout(fin,1200);return}
+  try{synth.cancel();const u=new SpeechSynthesisUtterance(text);u.lang='en-US';u.rate=parseFloat(st.rate)||.9;
+  const v=voices[$('voice').value];if(v){u.voice=v;u.lang=v.lang}
+  u.onend=fin;u.onerror=fin;synth.speak(u);
+  setTimeout(fin,1500+text.length*150)}catch(e){setTimeout(fin,1200)}}
+function stopSpeak(){sayId++;try{synth&&synth.cancel()}catch(e){}}
+/* repeat the word every ~2.5s until the right answer is picked */
+let loopTimer=null;
+function wordLoop(){clearTimeout(loopTimer);if(answered||!st.auto)return;const w=cur;
+  speak(cur.w,()=>{if(cur===w&&!answered)loopTimer=setTimeout(wordLoop,2500)})}
 
 function distractors(w){
   const used=new Set([w.m]);const same=shuffle(W.filter(x=>x.p===w.p&&x.w!==w.w));const any=shuffle(W.filter(x=>x.w!==w.w));
@@ -148,7 +158,7 @@ function renderStats(){
   $('info').textContent=`Vòng thứ ${st.cycle}. Đã qua ${st.pos}/${N} từ. Đang có ${st.wrong.length} từ sai cần ôn. Tổng cộng đúng ${st.ok}/${st.total} lần trả lời.`}
 
 function next(){
-  clearTimeout(timer);
+  clearTimeout(timer);clearTimeout(loopTimer);stopSpeak();
   if(review.length){inReview=true;cur=W[idx[review.pop()]]}
   else{
     inReview=false;
@@ -166,6 +176,7 @@ function next(){
    <div class="res" id="res"></div>`;
   document.querySelectorAll('.opt').forEach(b=>b.onclick=()=>pick(b));
   renderStats();
+  wordLoop();
 }
 function pick(b){
   if(answered||b.disabled)return;
@@ -174,29 +185,33 @@ function pick(b){
     b.classList.add('bad');b.disabled=true;
     if(firstTry){firstTry=false;st.total++;sessN++;if(!st.wrong.includes(cur.w))st.wrong.push(cur.w);save();renderStats()}
     return}
-  answered=true;
+  answered=true;clearTimeout(loopTimer);
   document.querySelectorAll('.opt').forEach(o=>o.disabled=true);b.classList.add('ok');
   if(firstTry){st.total++;st.ok++;sessN++;sessOk++;if(inReview)st.wrong=st.wrong.filter(x=>x!==cur.w)}
   if(!inReview)st.pos++;
-  save();renderStats();if(st.auto)speak(cur.w);
+  save();renderStats();
   const re=new RegExp('\\b('+cur.w.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+')','i');
   const ex=cur.e?`<p class="ex"><span>Ví dụ</span>${esc(cur.e).replace(re,'<mark>$1</mark>')}</p>`:'';
   const r=$('res');r.innerHTML=`<h3 style="color:var(--ok)">${firstTry?'Chính xác!':'Đúng rồi! (từ này đã lưu vào danh sách ôn lại)'}</h3><div><b>${esc(cur.w)}</b> (${esc(cur.p)}) nghĩa là <b>${esc(cur.m)}</b></div>${ex}<div class="timer" id="tm"><div></div></div>`;
   r.classList.add('show');
   r.scrollIntoView({block:'nearest',behavior:matchMedia('(prefers-reduced-motion:reduce)').matches?'auto':'smooth'});
-  requestAnimationFrame(()=>requestAnimationFrame(()=>$('tm')&&$('tm').classList.add('go')));
-  timer=setTimeout(()=>{next();window.scrollTo({top:0})},3000);
+  const go=()=>{next();window.scrollTo({top:0})};
+  if(st.auto){$('tm').style.display='none';const w=cur;
+    /* read the word, then the example sentence, then move on */
+    speak(cur.w,()=>{if(cur!==w)return;if(cur.e)setTimeout(()=>speak(cur.e,()=>{if(cur===w)timer=setTimeout(go,1000)}),400);else timer=setTimeout(go,1200)})}
+  else{requestAnimationFrame(()=>requestAnimationFrame(()=>$('tm')&&$('tm').classList.add('go')));timer=setTimeout(go,3000)}
 }
 
 $('bSet').onclick=()=>{$('panel').classList.toggle('show');if($('panel').classList.contains('show'))$('panel').scrollIntoView({behavior:'smooth'})};
-$('optAuto').checked=st.auto;$('optAuto').onchange=e=>{st.auto=e.target.checked;save()};
-$('voice').onchange=()=>{const v=voices[$('voice').value];st.voice=v?v.name:'';save();if(cur)speak(cur.w)};
-$('rate').value=st.rate;$('rate').onchange=e=>{st.rate=e.target.value;save();if(cur)speak(cur.w)};
+$('optAuto').checked=st.auto;$('optAuto').onchange=e=>{st.auto=e.target.checked;save();if(st.auto&&!answered)wordLoop();else if(!st.auto)stopSpeak()};
+$('voice').onchange=()=>{const v=voices[$('voice').value];st.voice=v?v.name:'';save()};
+$('rate').value=st.rate;$('rate').onchange=e=>{st.rate=e.target.value;save()};
 let armed=false;const RL='Học lại từ đầu (xoá tiến độ và từ sai)';
 $('bReset').onclick=()=>{if(!armed){armed=true;$('bReset').textContent='Bấm lần nữa để xác nhận';setTimeout(()=>{armed=false;$('bReset').textContent=RL},3000);return}
   Object.assign(st,{deck:shuffle([...Array(N).keys()]),pos:0,wrong:[],ok:0,total:0,cycle:1});review=[];sessOk=0;sessN=0;save();armed=false;$('bReset').textContent='Đã xoá ✓';setTimeout(()=>$('bReset').textContent=RL,2000);next()};
 
-next();
+$('card').innerHTML=`<div class="done"><b>Aa</b><h2>Sẵn sàng học chưa?</h2><p class="small">${st.wrong.length?'Có '+st.wrong.length+' từ sai sẽ được ôn lại trước. ':''}Đang ở từ ${Math.min(st.pos+1,N)}/${N}.</p><button class="btn next" id="start">Bắt đầu</button></div>`;
+$('start').onclick=()=>{try{synth&&synth.speak(new SpeechSynthesisUtterance(''))}catch(e){}next()};
 }
 </script>
 <script>if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js").catch(()=>{})</script>
